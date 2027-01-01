@@ -1,0 +1,9 @@
+**
+!package.json
+!README.md
+!guide.md
+!extension.js
+!scan.py
+!nodes.wasm
+!worker.js
+!media/**

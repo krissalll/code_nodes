@@ -1,0 +1,111 @@
+{
+  "name": "code-nodes",
+  "displayName": "Code Nodes",
+  "icon": "media/icon.png",
+  "description": "Explore local includes, Python imports and Git changes on Chalk’s interactive dependency map.",
+  "version": "0.1.2",
+  "publisher": "local",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/krissalll/code_nodes.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages"
+  ],
+  "license": "UNLICENSED",
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "The scanner invokes installed Python, Git and Universal Ctags."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Code Nodes reads saved files on the workspace host."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeNodes.open",
+        "title": "Open Map",
+        "category": "Code Nodes",
+        "icon": "$(circle-large)"
+      },
+      {
+        "command": "codeNodes.locate",
+        "title": "Locate Active File",
+        "category": "Code Nodes",
+        "icon": "$(target)"
+      },
+      {
+        "command": "codeNodes.refresh",
+        "title": "Refresh",
+        "category": "Code Nodes",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeNodes.guide",
+        "title": "Open Guide",
+        "category": "Code Nodes"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codeNodes",
+          "title": "Code Nodes",
+          "icon": "media/nodes.svg"
+        }
+      ]
+    },
+    "views": {
+      "codeNodes": [
+        {
+          "type": "webview",
+          "id": "codeNodes.files",
+          "name": "Code Nodes"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "codeNodes.open",
+          "when": "view == codeNodes.files",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeNodes.locate",
+          "when": "view == codeNodes.files",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeNodes.refresh",
+          "when": "view == codeNodes.files",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "codeNodes.open",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t",
+        "when": "editorTextFocus && editorLangId =~ /^(c|cpp|cuda-cpp|python)$/ || activeWebviewPanelId == codeNodes.map"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node build.js",
+    "prepackage": "npm run build",
+    "package": "npx --yes @vscode/vsce@4.1.1 package --skip-license --no-dependencies --baseImagesUrl https://raw.githubusercontent.com/krissalll/code_nodes/main"
+  }
+}
