@@ -1,12 +1,9 @@
 const vscode = require('vscode');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
 const { Worker } = require('node:worker_threads');
 const path = require('node:path');
 const fs = require('node:fs');
 const { randomBytes } = require('node:crypto');
 
-const run = promisify(execFile);
 const { window, workspace, commands, Uri } = vscode;
 // Status values from the built-in Git extension, indexed by its Status enum.
 const gitStatus = ['M', 'A', 'D', 'R', 'A', 'M', 'D', 'U', 'I', 'A', 'R', 'M'];
@@ -14,27 +11,6 @@ const watched =
   /\.(?:c|h|cc|cpp|hpp|cxx|hh|hxx|cu|cuh|py)$|(?:^|\/)(?:compile_commands\.json|pyproject\.toml|\.gitignore)$/;
 const excluded =
   /(^|\/)(\.git|\.hg|\.svn|\.venv|venv|__pycache__|node_modules|\.cache|external|third_party|build|dist)\//;
-
-async function scan(folder, signal) {
-  const programs = process.platform === 'win32' ? [['py', '-3'], ['python']] : [['python3']];
-  for (const [program, ...prefix] of programs) {
-    try {
-      const args = [...prefix, '-I', '-S', '-B', path.join(__dirname, 'scan.py'), folder.uri.fsPath];
-      const result = await run(program, args, {
-        cwd: __dirname,
-        signal,
-        windowsHide: true,
-        maxBuffer: 128 * 1024 * 1024
-      });
-      return JSON.parse(result.stdout);
-    } catch (error) {
-      if (error.code === 'ENOENT') continue;
-      if (error.stderr) throw new Error(error.stderr.trim().split('\n').at(-1));
-      throw error;
-    }
-  }
-  throw new Error('Install Python 3.11 or newer on the workspace host, then refresh Code Nodes.');
-}
 
 function html(webview) {
   const media = Uri.file(path.join(__dirname, 'media'));
@@ -53,10 +29,11 @@ function html(webview) {
 
 function activate(context) {
   const keep = (...disposables) => context.subscriptions.push(...disposables);
-  let panel, folder, watcher, git, repo, gitListener, lastEditor;
+  let panel, folder, watcher, git, repo, head, gitListener, lastEditor;
   let ready = false,
     centerPending = false;
   let timer,
+    scanner,
     scanJob,
     worker,
     dirty = true,
@@ -99,9 +76,7 @@ function activate(context) {
       gitMode,
       changes,
       message,
-      center: centerPending && focus >= 0,
-      back: cursor > 0,
-      next: cursor + 1 < history.length
+      center: centerPending && focus >= 0
     });
     centerPending = false;
   }
@@ -118,6 +93,9 @@ function activate(context) {
 
   function syncGit(reconcile = false) {
     const next = {};
+    const commit = repo?.state.HEAD?.commit;
+    if (reconcile && commit !== head && model) schedule();
+    head = commit;
     if (repo && model) {
       const { indexChanges, workingTreeChanges, untrackedChanges, mergeChanges } = repo.state;
       for (const change of [...indexChanges, ...workingTreeChanges, ...untrackedChanges, ...mergeChanges]) {
@@ -126,7 +104,7 @@ function activate(context) {
         const code = gitStatus[change.status] || '!';
         if (code !== 'I' && (!next[id] || code !== 'M')) next[id] = code;
       }
-      if (reconcile && model.rows.some((row, i) => (next[i] === 'D') !== !!row[5] && changes[i] !== next[i]))
+      if (reconcile && model.rows.some((row, i) => (next[i] === 'D') !== row[5] && changes[i] !== next[i]))
         schedule();
     }
     if (JSON.stringify(changes) === JSON.stringify(next)) return;
@@ -160,9 +138,9 @@ function activate(context) {
   function cancel() {
     clearTimeout(timer);
     timer = undefined;
-    scanJob?.controller.abort();
+    scanner?.terminate();
     worker?.terminate();
-    scanJob = worker = undefined;
+    scanner = scanJob = worker = undefined;
     job++;
   }
 
@@ -283,7 +261,8 @@ function activate(context) {
     });
     thread.on('error', error => {
       if (thread !== worker) return;
-      worker = scanJob = undefined;
+      scanner?.terminate();
+      scanner = worker = scanJob = undefined;
       status = 'Layout failed. ' + error.message;
       dirty = true;
       update();
@@ -291,32 +270,38 @@ function activate(context) {
     return thread;
   }
 
-  async function refresh() {
+  function createScanner() {
+    const thread = new Worker(path.join(__dirname, 'scan.js'), { workerData: folder.uri.fsPath });
+    thread.on('message', data => {
+      if (thread !== scanner) return;
+      if (!model) {
+        status = 'Routing connections…';
+        update();
+      }
+      scanJob = data;
+      worker.postMessage({ data: data.rows });
+    });
+    thread.on('error', error => {
+      if (thread !== scanner) return;
+      scanner = scanJob = undefined;
+      status = 'Indexing failed. ' + error.message;
+      dirty = true;
+      update();
+    });
+    return thread;
+  }
+
+  function refresh() {
     if (!folder || !dirty || scanJob) return;
     dirty = false;
     if (!model) {
       status = 'Indexing source files…';
       update();
     }
-    const task = (scanJob = { controller: new AbortController() });
-    try {
-      const [warning, rows] = await scan(folder, task.controller.signal);
-      if (task !== scanJob) return;
-      if (!model) {
-        status = 'Routing connections…';
-        update();
-      }
-      task.rows = rows;
-      task.warning = warning;
-      worker ??= createWorker();
-      worker.postMessage({ data: rows });
-    } catch (error) {
-      if (scanJob !== task) return;
-      scanJob = undefined;
-      status = error.message;
-      dirty = true;
-      update();
-    }
+    scanJob = {};
+    scanner ??= createScanner();
+    worker ??= createWorker();
+    scanner.postMessage(git?.git?.path);
   }
 
   async function openFile(id) {

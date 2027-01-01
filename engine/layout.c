@@ -12,7 +12,8 @@ typedef struct {
 } Motion;
 
 static unsigned cell(int x, int y, int count) {
-  return (( unsigned )x * 73856093u ^ ( unsigned )y * 19349663u) % count;
+  unsigned hx = ( unsigned )x * 73856093u, hy = ( unsigned )y * 19349663u;
+  return (hx ^ hy) % count;
 }
 
 static bool isolated(CodeFile* file) {
@@ -28,10 +29,12 @@ static double spacing(CodeFile* a, CodeFile* b) {
   double size = a->radius + b->radius;
   if (a->folder != b->folder) return size + 68;
   if (a->program && b->program && a->program != b->program) return size + 106;
-  if (isolated(a) && isolated(b)) return size + 14;
-  if (isolated(a) || isolated(b)) return size + 54;
+  bool alone_a = isolated(a), alone_b = isolated(b);
+  if (alone_a && alone_b) return size + 14;
+  if (alone_a || alone_b) return size + 54;
   if (a->entry && b->entry) return 185;
-  if ((a->entry && a->program) || (b->entry && b->program)) return size + 58;
+  if (a->entry && a->program) return size + 58;
+  if (b->entry && b->program) return size + 58;
   return size + 25;
 }
 
@@ -189,13 +192,12 @@ static double placement(
         CodeFile* d = at_index(c->imports, CodeLink, k).file;
         if (d == b || d == a || offset * side(a, b, d) >= 0) continue;
         if (side(c, d, a) * side(c, d, b) >= 0) continue;
-        if (crossed) {
-          crossed[i] = true;
-          for (int l = 0; l < count; ++l) {
-            if (near[l] == d) crossed[l] = true;
-          }
-        }
         score += 160;
+        if (!crossed) continue;
+        crossed[i] = true;
+        for (int l = 0; l < count; ++l) {
+          if (near[l] == d) crossed[l] = true;
+        }
       }
     }
   }
@@ -550,10 +552,9 @@ static void place(Branch parent, CodeGraph* root) {
   for (int i = 0; i < n; ++i) {
     Branch* part = parts + i;
     array_free(part->links);
-    if (root && part->files->folder) {
-      part->files->folder->x = part->x;
-      part->files->folder->y = part->y;
-    }
+    CodeFolder* folder = root ? part->files->folder : NULL;
+    if (folder) folder->x = part->x;
+    if (folder) folder->y = part->y;
     for (int j = 0; j < part->count; ++j) {
       part->files[j].x += part->x;
       part->files[j].y += part->y;
@@ -629,9 +630,12 @@ typedef struct {
 } Region;
 
 static bool crosses(CodeFile* a, CodeFile* b, CodeFile* c, CodeFile* d) {
-  if (MAX(a->x, b->x) <= MIN(c->x, d->x) || MAX(c->x, d->x) <= MIN(a->x, b->x)) return false;
-  if (MAX(a->y, b->y) <= MIN(c->y, d->y) || MAX(c->y, d->y) <= MIN(a->y, b->y)) return false;
-  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+  if (MAX(a->x, b->x) <= MIN(c->x, d->x)) return false;
+  if (MAX(c->x, d->x) <= MIN(a->x, b->x)) return false;
+  if (MAX(a->y, b->y) <= MIN(c->y, d->y)) return false;
+  if (MAX(c->y, d->y) <= MIN(a->y, b->y)) return false;
+  bool straddles = side(a, b, c) * side(a, b, d) < 0;
+  return straddles && side(c, d, a) * side(c, d, b) < 0;
 }
 
 typedef struct {
@@ -656,11 +660,11 @@ static Score energy(Region* area, CodeFile* a) {
     if (c == a) continue;
     double gap = spacing(a, c);
     double dx = a->x - c->x, dy = a->y - c->y;
-    if (dx * dx + dy * dy >= gap * gap) continue;
-    double shortfall = gap - sqrt(dx * dx + dy * dy);
-    if (shortfall > 34 || (a->folder != c->folder && shortfall > 12)) {
-      return (Score){.cost = DBL_MAX};
-    }
+    double distance2 = dx * dx + dy * dy;
+    if (distance2 >= gap * gap) continue;
+    double shortfall = gap - sqrt(distance2);
+    double limit = a->folder != c->folder ? 12 : 34;
+    if (shortfall > limit) return (Score){.cost = DBL_MAX};
     if (shortfall > 16) ++score.crowded;
     score.cost += shortfall * shortfall;
   }
@@ -822,15 +826,14 @@ static void refine(CodeGraph* graph) {
         double tx = b->x - x, ty = b->y - y;
         if (MAX(tx, dx) < -ROUTE_MARGIN || MIN(tx, dx) > ROUTE_MARGIN) continue;
         if (MAX(ty, dy) < -ROUTE_MARGIN || MIN(ty, dy) > ROUTE_MARGIN) continue;
-        if (fabs(dx * ty - dy * tx) > ROUTE_MARGIN * (fabs(dx - tx) + fabs(dy - ty))) continue;
+        double reach = ROUTE_MARGIN * (fabs(dx - tx) + fabs(dy - ty));
+        if (fabs(dx * ty - dy * tx) > reach) continue;
         links[area.links++] = (Segment){a, b};
       }
       if (state[j] != PENDING) continue;
-      if (fabs(dx) > CELL_SIZE || fabs(dy) > CELL_SIZE) {
-        state[j] = UNUSED;
-        continue;
-      }
-      state[j] = SETTLED;
+      bool outside = fabs(dx) > CELL_SIZE || fabs(dy) > CELL_SIZE;
+      state[j] = outside ? UNUSED : SETTLED;
+      if (outside) continue;
       if (local_links(a, x, y)) moves[area.movable++] = (Move){a, a->x, a->y, a->x, a->y};
     }
     optimize(&area, budget);
@@ -957,10 +960,9 @@ static void assign_slots(CodeGraph* graph, Segment* edges) {
       exchange(a, b);
       double change = wire_length(moves + i) + wire_length(moves + j) - before;
       double t = 1 - ( double )k / trials;
-      if (change > 0 && fraction(&rng) >= exp(-change / (200 * t * t))) {
-        exchange(a, b);
-        continue;
-      }
+      bool reject = change > 0 && fraction(&rng) >= exp(-change / (200 * t * t));
+      if (reject) exchange(a, b);
+      if (reject) continue;
       double temp = room[i];
       room[i] = room[j];
       room[j] = temp;
@@ -1049,7 +1051,8 @@ static void align_pads(CodeGraph* graph, Motion* motion, int* grid) {
         double tx = x + dx * step, ty = y + dy * step;
         double score = 2 * (dx * dx + dy * dy);
         if (file->busy) {
-          score += 62 * (fabs(remainder(tx / step, 4)) + fabs(remainder(ty / step, 4)));
+          double rx = fabs(remainder(tx / step, 4)), ry = fabs(remainder(ty / step, 4));
+          score += 62 * (rx + ry);
         }
         for (int j = 0; j < count; ++j) {
           CodeFile* pad = near[j];
@@ -1202,12 +1205,11 @@ static void compact(CodeGraph* graph, Motion* motion, int* grid) {
           b = source;
         }
         if (a->entry && b->entry) continue;
-        bool placed =
-          !pinned[b - graph->files] && dock(graph, motion, grid, a, b, link.implementation);
-        if (!placed && link.implementation && !pinned[a - graph->files]) {
-          placed = dock(graph, motion, grid, b, a, true);
-        }
-        if (placed) pinned[a - graph->files] = pinned[b - graph->files] = true;
+        int ia = a - graph->files, ib = b - graph->files;
+        bool placed = !pinned[ib] && dock(graph, motion, grid, a, b, link.implementation);
+        bool retry = !placed && link.implementation && !pinned[ia];
+        if (retry) placed = dock(graph, motion, grid, b, a, true);
+        if (placed) pinned[ia] = pinned[ib] = true;
       }
     }
   }
@@ -1220,7 +1222,8 @@ static double pad_cost(CodeGraph* graph, Region* area, CodeFile* a, CodeFile* b,
     CodeFile* c = graph->files + i;
     if (c == a || c == b) continue;
     double gap = code_nodes_radius(a) + code_nodes_radius(c) + 15 * CODE_LANE_PITCH;
-    if (a->folder != c->folder || a->program != c->program || (a->entry && c->entry)) gap += 52;
+    bool separate = a->folder != c->folder || a->program != c->program;
+    if (separate || (a->entry && c->entry)) gap += 52;
     double dx = a->x - c->x, dy = a->y - c->y;
     if (dx * dx + dy * dy < gap * gap) return DBL_MAX;
   }
@@ -1290,8 +1293,11 @@ static void settle_pads(CodeGraph* graph, Region* area) {
       CodeFile *a = graph->files + i, *b = partner[i];
       CodeFolder* dir = graph->count > NEAR_LIMIT && a->folder ? a->folder : &root;
       bool small = dir->count >= 2 && dir->count <= NEAR_LIMIT;
-      if (!small && (a->entry || isolated(a) || (!a->busy && (!b || !b->busy)))) continue;
-      if (b && ((!small && b->entry) || b <= a || partner[b - graph->files] != a)) continue;
+      if (!small && (a->entry || isolated(a))) continue;
+      bool busy = a->busy || (b && b->busy);
+      if (!small && !busy) continue;
+      if (!small && b && b->entry) continue;
+      if (b && (b <= a || partner[b - graph->files] != a)) continue;
       int degree = a->imports->len + a->users->len;
       if (b) degree += b->imports->len + b->users->len;
       area->budget -= 9 * MAX(1, degree);
@@ -1301,9 +1307,10 @@ static void settle_pads(CodeGraph* graph, Region* area) {
         for (int k = -1; k <= 1; ++k) {
           double x = j * step * CODE_PITCH, y = k * step * CODE_PITCH;
           shift_pads(a, b, x, y);
-          double cost = pad_cost(graph, area, a, b, small || j || k) + 1.1 * hypot(x, y);
+          bool moving = small || j || k;
+          double cost = pad_cost(graph, area, a, b, moving) + 1.1 * hypot(x, y);
           if (small) cost += 1.6 * hypot(a->x - targets[i].x, a->y - targets[i].y);
-          if (b && cost < best) cost += pad_cost(graph, area, b, a, small || j || k);
+          if (b && cost < best) cost += pad_cost(graph, area, b, a, moving);
           shift_pads(a, b, -x, -y);
           if (cost >= best) continue;
           best = cost;
@@ -1544,9 +1551,8 @@ static bool arrange_spokes(
   double tx = hub->x + .5 * (cx / count - hub->x);
   double ty = hub->y + .5 * (cy / count - hub->y);
   double clearance = radius + (branches ? 3 * largest + 25 : inner + 10);
-  if (!fit_fan(graph, hub, spokes, count, tx, ty, radius, clearance)) {
-    return fit_arc(graph, area, hub, spokes, count, inner, largest);
-  }
+  bool fits = fit_fan(graph, hub, spokes, count, tx, ty, radius, clearance);
+  if (!fits) return fit_arc(graph, area, hub, spokes, count, inner, largest);
   place_spokes(hub, spokes, count, radius, start, step);
   return true;
 }
@@ -1564,7 +1570,8 @@ static void fan_out(CodeGraph* graph, Region* area, CodeFile* hub, bool* placed)
     if (in_fan(spokes, count, pin)) continue;
     CodeFile* mate = partner(pin);
     if (mate) {
-      if (mate == pin || mate == hub || mate->entry || mate->program != hub->program) continue;
+      if (mate == pin || mate == hub) continue;
+      if (mate->entry || mate->program != hub->program) continue;
       if (mate->folder != hub->folder || placed[mate - graph->files]) continue;
       if (mate->imports->len + mate->users->len > 6 || partner(mate) != pin) continue;
     }
@@ -1696,7 +1703,8 @@ void code_nodes_layout(CodeGraph* graph) {
     }
     int remaining = steps - step;
     // Let the springs move the initial seed before searching for crossings.
-    if (step > 0 && remaining > 0 && remaining <= 12 && remaining % 3 == 0) {
+    bool settling = remaining > 0 && remaining <= 12;
+    if (step > 0 && settling && remaining % 3 == 0) {
       const double stride[] = {11, 22, 44, 82};
       untangle(graph, motion, grid, stride[remaining / 3 - 1]);
     }

@@ -40,14 +40,6 @@ input:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }
-button:hover:enabled {
-  color: var(--vscode-foreground);
-  background: var(--vscode-list-hoverBackground);
-}
-button:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
 .icon {
   font: 16px Codicon;
   line-height: 1;
@@ -55,34 +47,52 @@ button:disabled {
 }
 .map {
   color: #ccc;
-  background: #1f1f1f;
+  background: #333;
   font-size: 12px;
 }
 header,
 footer {
   padding: 5px 9px;
+  font:
+    bold 14px Goeist,
+    monospace;
+}
+header button,
+footer button {
+  border-radius: 12px;
+}
+header button:hover,
+footer button:hover {
+  background: #292929;
+  color: #eee;
+}
+header button:active,
+footer button:active {
+  background: #262626;
+}
+button.icon {
+  font-size: 21px;
+  width: 29px;
+  height: 29px;
+  margin: 1px;
+  padding: 0;
+  flex: none;
 }
 header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(210px, 30vw, 430px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(200px, 30vw, 370px) minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  border-bottom: 1px solid #393939;
+  gap: 4px;
   z-index: 1;
 }
 nav,
-.actions,
 footer {
   display: flex;
   align-items: center;
   gap: 4px;
 }
-.actions {
-  justify-content: flex-end;
-}
 footer {
-  border-top: 1px solid #393939;
-  font-size: 11px;
+  padding-left: 15px;
   color: #aaa;
 }
 #title,
@@ -95,35 +105,37 @@ footer {
 }
 #title {
   margin-left: 6px;
-  font-size: 13px;
+  font-size: 17px;
 }
-.map button:hover:enabled {
-  color: #fff;
-  background: #383838;
-}
-#all,
 #reset {
-  color: #bcbcbc;
+  justify-self: end;
+  color: #acacac;
+  min-height: 31px;
+  padding: 0 9px;
+  font-size: 16px;
 }
 .find {
   position: relative;
 }
 .find .icon {
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 10px;
   pointer-events: none;
-  color: #aaa;
-  font-size: 14px;
+  color: #808080;
+  font-size: 20px;
+  text-shadow: 0 0 currentColor;
 }
 #query {
-  background: #2b2b2b;
+  background: #262626;
   color: #ddd;
   width: 100%;
-  padding: 0 9px 0 28px;
-  height: 28px;
-  border: 1px solid #414141;
-  border-radius: 6px;
+  padding: 0 11px 0 42px;
+  height: 35px;
+  border: none;
+  border-radius: 12px;
+  font-size: 17px;
   color-scheme: dark;
 }
 #query::placeholder {
@@ -137,10 +149,11 @@ footer {
   padding: 5px;
   border: 1px solid #444;
   border-radius: 7px;
-  max-height: calc(100vh - 46px);
+  max-height: calc(100vh - 52px);
   overflow: auto;
 }
 #results button {
+  border-radius: 4px;
   width: 100%;
   height: 27px;
   padding: 0 9px;
@@ -176,14 +189,21 @@ footer {
   flex: 1;
 }
 #percent {
-  min-width: 44px;
+  min-width: 56px;
 }
 main {
+  --mode-size: 64px;
   flex: 1;
   position: relative;
   min-height: 0;
   background: #333;
   overflow: clip;
+}
+.viewport {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  border-radius: calc(var(--mode-size) / 2);
 }
 #overview,
 #detail {
@@ -203,16 +223,30 @@ canvas[tabindex] {
   outline: none;
   touch-action: none;
 }
-#git,
-#git:hover:enabled {
+#open {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+  width: 30px;
+  height: 30px;
+  border: 2px solid #333;
+  border-radius: 50%;
+  color: #333;
+  font-size: 16px;
+}
+#open:hover {
+  border-color: #e6e6e6;
+}
+#git {
   position: absolute;
   left: 14px;
   top: 14px;
   background: #ddd;
   color: #333;
   border-radius: 50%;
-  width: 64px;
-  height: 64px;
+  width: var(--mode-size);
+  height: var(--mode-size);
   font:
     bold 20px Goeist,
     monospace;
@@ -235,7 +269,7 @@ canvas[tabindex] {
   font-size: 45px;
 }
 .added {
-  color: #81b88b;
+  color: #73c991;
 }
 .modified {
   color: #e2c08d;
@@ -243,13 +277,10 @@ canvas[tabindex] {
 .deleted {
   color: #c74e39;
 }
-.untracked {
-  color: #73c991;
-}
 .unchanged {
   color: #ccc;
 }
-@media (max-width: 720px) {
+@media (max-width: 600px) {
   header {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 4px;
@@ -258,12 +289,12 @@ canvas[tabindex] {
     grid-area: 2 / 1 / 3 / 3;
   }
   #results {
-    max-height: calc(100vh - 72px);
+    max-height: calc(100vh - 85px);
   }
-  #git,
-  #git:hover:enabled {
-    width: 48px;
-    height: 48px;
+  main {
+    --mode-size: 48px;
+  }
+  #git {
     font-size: 16px;
     left: 8px;
     top: 8px;
@@ -278,7 +309,6 @@ canvas[tabindex] {
     padding: 4px;
   }
   nav,
-  .actions,
   footer {
     gap: 0;
   }

@@ -4,6 +4,8 @@ const canvas = document.querySelector('canvas[tabindex]'),
   ctx = canvas.getContext('2d');
 const overview = el('overview'),
   detail = el('detail');
+const openButton = el('open'),
+  openSize = parseFloat(getComputedStyle(openButton).width);
 let drawing, press, camera, wheel, frame, painter, pendingImage;
 let layout = 0,
   generation = 0,
@@ -16,7 +18,7 @@ let w,
   moved = new Set(),
   message = '',
   signature = '';
-const legend = '◎  Entry point　　 ●  Project color　　 Headers use a darker shade';
+const legend = '◎  Entry point　　 Headers use a darker shade';
 
 // VS Code webviews load workers from blobs. Bundle only the extension's
 // local scripts, and load the same typeface for canvas text in the worker.
@@ -205,17 +207,35 @@ function compose() {
   raster(detail, { scale, x, y });
 }
 
+// Keep the button at two o'clock on the rim, clear of the label above the file.
+function positionOpen() {
+  if (!selected || filtering) {
+    openButton.hidden = true;
+    return;
+  }
+  const { scale } = camera;
+  const radius = selected.r * scale;
+  const offset = radius + 2.1 * scale + 0.62 * openSize;
+  const x = Math.round(camera.x + selected.x * scale + offset * cos(PI / 6) - openSize / 2);
+  const y = Math.round(camera.y + selected.y * scale - offset / 2 - openSize / 2);
+  openButton.hidden = 2 * radius <= openSize || x < 0 || y < 0 || x + openSize > w || y + openSize > h;
+  if (openButton.hidden) return;
+  openButton.style.transform = `translate3d(${x}px,${y}px,0)`;
+  openButton.style.opacity = min(1, 3 * ((2 * radius) / openSize - 1));
+}
+
 function draw(time) {
   frame = 0;
   if (pendingImage) swapImage();
   if (dragging) ctx.clearRect(0, 0, canvas.width, canvas.height);
   dragging = false;
   if (!camera || !w || !h || !files.length) {
-    detail.hidden = overview.hidden = true;
+    openButton.hidden = detail.hidden = overview.hidden = true;
     return;
   }
   if (wheel) spring(time);
   compose();
+  positionOpen();
   if (drawing && press?.moving && press.file) {
     dragging = true;
     const k = density * camera.scale;
@@ -242,18 +262,46 @@ canvas.onwheel = e => {
   request();
 };
 
+let hover;
+
+function fileHint(hint, file) {
+  const { path, lines, total, change, deleted } = file;
+  const size = lines + (lines === 1 ? ' line' : ' lines');
+  if (!gitMode) {
+    const imports = count(file.imports),
+      users = count(file.users);
+    const label = imports + users === 1 ? 'connection' : 'connections';
+    hint.textContent = `${path}   ·   ${size}   ·   ${imports} in, ${users} out ${label}`;
+    return;
+  }
+  const added = change === 'A' || change === 'U';
+  const plus = added || (change === 'M' && file.added);
+  const minus = deleted || (change === 'M' && file.removed);
+  hint.textContent = path + '   ·   ';
+  function delta(color, value, sign) {
+    const span = document.createElement('span');
+    span.className = color;
+    span.textContent = value + ' (' + sign + ')';
+    hint.append(span);
+  }
+  if (plus) delta('added', added ? total : file.added, '+');
+  if (plus && minus) hint.append(', ');
+  if (minus) delta('deleted', deleted ? total : file.removed, '-');
+  if (!plus && !minus) hint.append(size);
+}
+
 function inspect(f, lanes) {
+  hover = f;
   const hint = el('hint');
   canvas.style.cursor = f ? 'pointer' : 'grab';
-  if (f)
-    hint.textContent = `${f.path}   ·   ${f.lines} lines   ·   ${count(f.imports)} in   ·   ${count(f.users)} out`;
+  if (f) fileHint(hint, f);
   else if (lanes > 1) hint.textContent = lanes + ' connections share this route';
   else if (selected && !filtering)
-    hint.textContent = 'Brighter files are closer to the selection　　 ·　　 Gray files are unrelated';
+    hint.textContent = 'Direct connections　　 ·　　 Click empty space to clear';
   else if (message) hint.textContent = message;
   else if (gitMode)
     hint.innerHTML =
-      '<span class="added">●  Added</span>　　 <span class="untracked">●  Untracked</span>　　 <span class="modified">●  Modified</span>　　 <span class="deleted">●  Deleted</span>　　 <span class="unchanged">●  Unchanged</span>';
+      '<span class="added">●  Added or untracked</span>　　 <span class="modified">●  Modified</span>　　 <span class="deleted">●  Deleted</span>　　 <span class="unchanged">●  Unchanged</span>';
   else hint.textContent = legend;
 }
 
@@ -341,16 +389,10 @@ canvas.onlostpointercapture =
 
 el('locate').onclick = () => send('locate');
 el('refresh').onclick = () => send('refresh');
-el('back').onclick = () => send('navigate', { step: -1 });
-el('next').onclick = () => send('navigate', { step: 1 });
-el('open').onclick = () => {
+function openSelected() {
   if (selected) openFile(selected.id);
-};
-el('leave').onclick = () => send('leave');
-el('all').onclick = () => {
-  selectFile(-1);
-  fitMap();
-};
+}
+openButton.onclick = openSelected;
 el('reset').onclick = () => send('reset');
 el('git').onclick = () => send('git');
 el('percent').onclick = el('fit').onclick = fitMap;
@@ -369,7 +411,7 @@ document.addEventListener('keydown', e => {
     canvas.focus();
   } else if (key === 'Enter' && e.target.tagName === 'BUTTON') return;
   else if (key === 'Escape') send('leave');
-  else if (key === 'Enter' || key === 'F12') el('open').click();
+  else if (key === 'Enter' || key === 'F12') openSelected();
   else if (!camera) return;
   else if (key === '0' || key === 'Home') fitMap();
   else if (['+', '=', '-'].includes(key)) {
@@ -404,14 +446,13 @@ function display(state) {
   el('title').textContent = selected?.name || '';
   el('title').title = selected?.path || '';
   el('git').textContent = gitMode ? 'git' : 'main';
-  el('back').disabled = !state.back;
-  el('next').disabled = !state.next;
-  el('open').disabled = !selected;
+  if (selected) openButton.style.backgroundColor = rgb(selected.color);
   el('git').setAttribute('aria-pressed', String(gitMode));
   el('git').title = gitMode ? 'Show project colors' : 'Show Git changes';
   el('empty').hidden = !!files.length;
   el('message').textContent = message || 'No C or Python files found in this folder.';
-  inspect();
+  const keepHover = previous === selected && !state.center && hover && !hover.hidden;
+  if (!press) inspect(keepHover ? hover : undefined);
   if (state.center && selected && camera) {
     stopZoom();
     fit = false;
@@ -422,7 +463,8 @@ function display(state) {
   } else if (previous !== selected && selected && !filtering && !fit && camera) {
     const x = selected.x * camera.scale + camera.x,
       y = selected.y * camera.scale + camera.y;
-    if (x <= 0 || y <= 0 || x >= w || y >= h) {
+    const r = max(6, (selected.r + 2) * camera.scale);
+    if (x + r <= 0 || y + r <= 0 || x - r >= w || y - r >= h) {
       camera.x += w / 2 - x;
       camera.y += h / 2 - y;
     }
@@ -476,8 +518,8 @@ function receive(data) {
       clearSearch();
       canvas.focus();
     }
-    const { focus, gitMode, changes, message, back, next } = data;
-    currentState = { type: 'state', focus, gitMode, changes, message, back, next };
+    const { focus, gitMode, changes, message } = data;
+    currentState = { type: 'state', focus, gitMode, changes, message };
     data.query = query.value;
   }
   if (data.scene) layout++;
@@ -488,6 +530,7 @@ function receive(data) {
   }
   if (data.type === 'graph' || data.type === 'routes') {
     if (data.type === 'graph') {
+      hover = undefined;
       if (!fit && camera) anchor(data);
       index(data);
       const path = selected?.path;

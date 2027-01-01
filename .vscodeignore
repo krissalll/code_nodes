@@ -3,7 +3,14 @@
 !README.md
 !guide.md
 !extension.js
-!scan.py
+!scan.js
+!parse.js
+!node_modules/@lezer/*/package.json
+!node_modules/@lezer/*/dist/index.cjs
+!node_modules/@lezer/*/LICENSE
+!node_modules/smol-toml/package.json
+!node_modules/smol-toml/dist/index.cjs
+!node_modules/smol-toml/LICENSE
 !nodes.wasm
 !worker.js
 !media/**

@@ -9,24 +9,13 @@ const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const { PI, sin, cos, hypot, atan2, abs, min, max, sqrt } = Math;
 const wrap = a => a - 2 * PI * Math.round(a / (2 * PI));
 const gray = gitColors[''];
-const muted = f => (filtering ? !f.match : !!selected && f.depth === Infinity);
-
-// Keep every project hue and Git color at the same brightness for a given hop count.
-function depthInk(ink, depth) {
-  const target = 0.93 - (0.42 * depth) / max(3, deepest);
-  const light = 0.2126 * ink[0] + 0.7152 * ink[1] + 0.0722 * ink[2];
-  const base = light < target ? 1 : 0;
-  return ink.map(c => base + ((target - base) / (light - base)) * (c - base));
-}
+const muted = f => (filtering ? !f.match : !!selected && !f.neighbor);
 
 function bubble(f) {
-  if (selected && !filtering) return f.depth === Infinity ? fade(gray, 0.2) : depthInk(f.ink, f.depth);
-  return muted(f) ? fade(f.color, 0.2) : f.color;
+  return muted(f) ? fade(filtering ? f.color : gray, 0.2) : f.color;
 }
 
-const wire = (ink, height) => shade(ink, 0.66 + (0.5 * height) / (height + 1.6));
-const active = t =>
-  filtering ? t.a.match || t.b.match : !!selected && t.a.depth !== Infinity && t.b.depth !== Infinity;
+const active = t => (filtering ? t.a.match || t.b.match : t.a === selected || t.b === selected);
 const hidden = t => t.a.hidden || t.b.hidden;
 const circle = (ctx, f, r) => {
   ctx.beginPath();
@@ -130,8 +119,8 @@ function buildTrace([from, to, start, end, steps]) {
   const trace = { a, b, lanes: [], parts: [] };
   let path = [],
     height = steps[0]?.[7] || 0;
-  function finish(h, ramp) {
-    trace.parts.push({ path, height: h, trace, ramp, tips: [] });
+  function finish() {
+    trace.parts.push({ path, height, trace, tips: [] });
     path = [];
   }
   for (let i = 0; i < steps.length; ++i) {
@@ -157,32 +146,25 @@ function buildTrace([from, to, start, end, steps]) {
       trimB,
       lanes: max(1, lanes),
       first: i === 0,
-      last: i === steps.length - 1,
-      height
+      last: i === steps.length - 1
     };
     trace.lanes.push(lane);
     const out = lane.first && start && outlet(b, lane, true);
     if (out) path.push(pointAt(out, 0), out);
     path.push([x, y]);
     if (elevation && elevation !== height) {
-      const length = distance + trimA + trimB;
-      const mid = length / 2 - trimA,
-        reach = min(0.5 * (length / 2 - max(trimA, trimB)), 3 * pitch);
-      const at = d => [x + d * dx, y + d * dy];
-      const p = at(mid - reach + half),
-        q = at(mid + reach - half);
-      path.push(p);
-      finish(height);
-      path.push(at(mid - reach), at(mid + reach));
-      finish(min(height, elevation), { from: height, to: elevation, p, q });
+      // Overlap the two layers at the clear midpoint. Only crossings cast shadows.
+      const mid = (distance + trimA + trimB) / 2 - trimA;
+      path.push([x + (mid + half) * dx, y + (mid + half) * dy]);
+      finish();
       height = elevation;
-      path.push(q);
+      path.push([x + (mid - half) * dx, y + (mid - half) * dy]);
     }
     const incoming = lane.last && end && outlet(a, lane, false);
     if (incoming) path.push(pointAt(incoming, 0), incoming, [a.x, a.y]);
     else path.push([tx, ty]);
   }
-  finish(height);
+  finish();
   const first = trace.parts[0],
     last = trace.parts.at(-1);
   const gap = hypot(a.x - b.x, a.y - b.y) - a.r - b.r;
@@ -320,7 +302,7 @@ function arrowHead(t, focused, heads) {
       const center = first + pos + 0.6 * size,
         x = l.x + l.dx * center,
         y = l.y + l.dy * center;
-      const option = { x, y, dx: -l.dx * size, dy: -l.dy * size, ink: wire(t.ink, l.height) };
+      const option = { x, y, dx: -l.dx * size, dy: -l.dy * size, ink: t.ink };
       const near = f => hypot(x - f.x, y - f.y) < f.r + 4.5 + 0.6 * size;
       if (near(t.a) || near(t.b) || (focused && heads.some(p => hypot(x - p.x, y - p.y) < 9))) {
         if (focused && !head) head = option;
@@ -353,29 +335,32 @@ function arrow(ctx, { x, y, dx, dy, ink }, focused) {
 }
 
 function bridge(ctx, part) {
-  const { path, trace, height, ramp } = part;
-  const ink = wire(trace.ink, height);
+  const { path, trace } = part;
   ctx.lineWidth = 2 * clearance;
   ctx.lineCap = 'butt';
   ctx.strokeStyle = background;
   ctx.stroke(path);
   ctx.lineCap = 'round';
   ctx.lineWidth = width;
-  ctx.strokeStyle = ramp
-    ? blend(ctx, wire(trace.ink, ramp.from), wire(trace.ink, ramp.to), ...ramp.p, ...ramp.q)
-    : rgb(ink);
+  ctx.strokeStyle = rgb(trace.ink);
   ctx.stroke(path);
-  for (const tip of part.tips) shoulder(ctx, tip, ink);
+  for (const tip of part.tips) shoulder(ctx, tip, trace.ink);
 }
 
+let shadowMask;
 function shadow(ctx, [a, b, c, d, x, y]) {
+  // Each crossing scales the same soft shadow to the width of its bundle.
+  if (!shadowMask) {
+    shadowMask = ctx.createRadialGradient(0, 0, 0.28, 0, 0, 1);
+    for (let i = 0; i <= 16; i++) {
+      const t = 1 - i / 16;
+      const alpha = Math.round(64 * t * t * (3 - 2 * t));
+      shadowMask.addColorStop(i / 16, background + alpha.toString(16).padStart(2, '0'));
+    }
+  }
   ctx.save();
   ctx.transform(a, b, c, d, x, y);
-  const shade = ctx.createRadialGradient(0, 0, 0.28, 0, 0, 1);
-  shade.addColorStop(0, '#33333340');
-  shade.addColorStop(0.5, '#33333320');
-  shade.addColorStop(1, '#33333300');
-  ctx.fillStyle = shade;
+  ctx.fillStyle = shadowMask;
   ctx.fillRect(-1, -1, 2, 2);
   ctx.restore();
 }
@@ -395,14 +380,13 @@ function previewLine(ctx, { a, b, ink }) {
 
 function traceInk(t) {
   let ink = gitMode && (!t.a.change || t.b.deleted) ? t.b.ink : t.a.ink;
-  if (selected && !filtering) return active(t) ? depthInk(ink, max(t.a.depth, t.b.depth)) : fade(gray, 0.1);
   if (gitMode && !t.a.change && !t.b.change) ink = fade(ink, 0.45);
-  return (selected || filtering) && !active(t) ? fade(ink, 0.1) : ink;
+  if ((selected || filtering) && !active(t)) return fade(filtering ? ink : gray, 0.1);
+  return ink;
 }
 
 function paintWires(ctx, drawing, moved, held) {
   const heads = [],
-    directHeads = [],
     focus = !!selected && !filtering,
     highlight = focus || filtering;
   const preview = [];
@@ -413,10 +397,7 @@ function paintWires(ctx, drawing, moved, held) {
     if (hidden(t)) continue;
     if (held && (t.a === held || t.b === held)) continue;
     if (t.skip) preview.push(t);
-    else if (!highlight || t.front) {
-      const direct = focus && (t.a === selected || t.b === selected);
-      arrowHead(t, direct, direct ? directHeads : heads);
-    }
+    else if (!highlight || t.front) arrowHead(t, focus, heads);
   }
   ctx.lineJoin = 'round';
   let i = 0;
@@ -439,8 +420,7 @@ function paintWires(ctx, drawing, moved, held) {
     } else contact(ctx, t);
   }
   for (const t of preview) previewLine(ctx, t);
-  for (const h of heads) arrow(ctx, h, false);
-  for (const h of directHeads) arrow(ctx, h, true);
+  for (const h of heads) arrow(ctx, h, focus);
 }
 
 function bounds() {
@@ -595,7 +575,7 @@ function buildDrawing(scene) {
   });
   for (const f of files) spaceTips(f);
   const parts = traces.flatMap(t => t.parts);
-  parts.sort((p, q) => p.height - q.height || !!p.ramp - !!q.ramp);
+  parts.sort((p, q) => p.height - q.height);
   const drawing = { traces, contacts, parts, shadows: scene.shadows, folders: scene.folders, labels: [] };
   placeLabels(drawing);
   return drawing;
@@ -649,8 +629,7 @@ function captions(ctx, drawing, focus, held, dragging) {
     }
     let color = f.ink;
     if (folder && gitMode) color = gitColors[''];
-    if (!folder && focus) color = bubble(f);
-    else if (!folder && !gitMode && f.header) color = shade(color, 0.88);
+    if (!folder && !gitMode && f.header) color = shade(color, 0.88);
     if (focus && dim) color = gray;
     ctx.fillStyle = rgb(dim ? fade(color, 0.24) : color);
     ctx.font = 'bold ' + font + 'px Goeist, monospace';

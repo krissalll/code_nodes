@@ -57,27 +57,31 @@ CodeRoutes* code_nodes_routes_new(CodeGraph* graph) {
   for (int i = 0; i < graph->count; ++i) {
     CodeFile* file = graph->files + i;
     // The outermost return bend must still start inside the circle.
-    unsigned ports = floor(3.2 * code_nodes_radius(file) / CODE_LANE_PITCH);
+    double radius = code_nodes_radius(file);
+    unsigned degree = file->imports->len + file->users->len;
+    unsigned ports = floor(3.2 * radius / CODE_LANE_PITCH);
     // The chord of one 45-degree sector is the width available to a bundle.
     // Only constrain a pad if its connections could spill into the next sector.
-    unsigned slots = floor(2 * code_nodes_radius(file) * sin(M_PI / 8) / CODE_LANE_PITCH);
-    if (file->imports->len + file->users->len <= slots) slots = 0;
-    routes->pads[i] = (CodePoint){.x = file->x, .y = file->y, .ports = ports, .slots = slots};
-    routes->radii[i] = code_nodes_radius(file) + (file->entry ? 8 : 5) * CODE_LANE_PITCH;
+    unsigned slots = floor(2 * radius * sin(M_PI / 8) / CODE_LANE_PITCH);
+    CodePoint pad = {.x = file->x, .y = file->y, .ports = ports};
+    if (degree > slots) pad.slots = slots;
+    routes->pads[i] = pad;
+    routes->radii[i] = radius + (file->entry ? 8 : 5) * CODE_LANE_PITCH;
     for (unsigned j = 0; j < file->imports->len; ++j) {
       CodeLink link = at_index(file->imports, CodeLink, j);
       CodeFile* dep = link.file;
       CodeTrace trace = {.from = dep - graph->files, .to = i, .pair = link.implementation};
       trace.length = hypot(file->x - dep->x, file->y - dep->y);
-      double gap = trace.length - code_nodes_radius(file) - code_nodes_radius(dep);
-      bool leaf =
-        file->imports->len + file->users->len == 1 || dep->imports->len + dep->users->len == 1;
-      if ((trace.pair || leaf) && gap <= (trace.pair ? CODE_PAIR_GAP : CODE_LEAF_GAP)) {
+      double gap = trace.length - radius - code_nodes_radius(dep);
+      double limit = trace.pair ? CODE_PAIR_GAP : CODE_LEAF_GAP;
+      bool leaf = degree == 1 || dep->imports->len + dep->users->len == 1;
+      if ((trace.pair || leaf) && gap <= limit) {
         append(routes->contacts, trace);
         continue;
       }
       // Long runs between quiet endpoints can still join a passing bundle.
-      trace.load = file->busy || dep->busy || (!leaf && trace.length >= 12 * CODE_PITCH);
+      bool long_run = !leaf && trace.length >= 12 * CODE_PITCH;
+      trace.load = file->busy || dep->busy || long_run;
       routes->traces[routes->links++] = trace;
       spans[trace.from] += trace.length;
     }
@@ -277,8 +281,10 @@ static int lane_cost(Board* board, int here, int prev, int d, int* approach, int
     if (slots) {
       int at = cell->slots ? here : here + board->step[d];
       int dir = cell->slots ? d : d ^ 4;
-      int adjacent = MAX(traffic(board, at, (dir + 1) % 8), traffic(board, at, (dir + 7) % 8));
-      cost += 160 * MAX(0, load - slots + 1) + 6400 * MAX(0, load + adjacent - 2 * slots + 1);
+      int left = traffic(board, at, (dir + 1) % 8), right = traffic(board, at, (dir + 7) % 8);
+      int excess = MAX(0, load - slots + 1);
+      int overlap = MAX(0, load + MAX(left, right) - 2 * slots + 1);
+      cost += 160 * excess + 6400 * overlap;
     }
     // Prefer a common trunk over several pairs. Beyond ten lanes
     // the cost of fitting the bundle around obstacles takes over.
@@ -331,9 +337,11 @@ static int lane_cost(Board* board, int here, int prev, int d, int* approach, int
     // Leave room for both bends and the outermost lane of each turn.
     if (run < 5) cost += (5 - run) * (42 + MIN(width, 14) * 13);
     // A wide trunk would repeat a short zigzag across every lane.
-    if (run < 5 && a && shared && board->trunk) cost += (5 - run) * 240;
+    bool shared_trunk = a && shared && board->trunk;
+    if (run < 5 && shared_trunk) cost += (5 - run) * 240;
     if (run <= 2 && board->refine) cost += (3 - run) * (110 + 35 * width);
-    int across = MIN(a, traffic(board, here, prev)) + MIN(b, traffic(board, here, d ^ 4));
+    int incoming = traffic(board, here, prev), outgoing = traffic(board, here, d ^ 4);
+    int across = MIN(a, incoming) + MIN(b, outgoing);
     cost += 60 * across;
     if (turn > 1 && (across || exits > 2)) cost += 2800;
   }
@@ -410,7 +418,8 @@ static int connect_trace(
         if (turn > 1 && turn < 7) continue;
       }
       int nx = x + board->dx[d], ny = y + board->dy[d];
-      if (nx < 0 || nx >= board->width || ny < 0 || ny >= board->height) continue;
+      if (nx < 0 || nx >= board->width) continue;
+      if (ny < 0 || ny >= board->height) continue;
       int next = ny * board->width + nx;
       Cell* dest = board->cells + next;
       if (cell->outlet && !(cell->outlet & (1 << d))) continue;
@@ -421,14 +430,14 @@ static int connect_trace(
         // Inside a pad, the lanes keep the spoke they entered on.
         // Reject tangential approaches before they consume a search cell.
         bool constrained = cell->pad == net ? board->cells[goal].slots : root->slots;
-        if (constrained && cell->pad > 0 && here != start && d != cell->direction) continue;
+        bool inside = cell->pad > 0 && here != start;
+        if (constrained && inside && d != cell->direction) continue;
         bool entering = dest->pad == net && board->cells[goal].slots;
         if (entering && (gx - x) * board->dy[d] != (gy - y) * board->dx[d]) continue;
       }
       // Start on the facing side. Refinement can use another exit to avoid a dogleg.
-      if (!board->refine && weight < 80 && cell->pad != dest->pad) {
-        if (board->dx[d] * vx + board->dy[d] * vy <= 0) continue;
-      }
+      bool facing = !board->refine && weight < 80 && cell->pad != dest->pad;
+      if (facing && board->dx[d] * vx + board->dy[d] * vy <= 0) continue;
       int dx = abs(nx - gx), dy = abs(ny - gy);
       int distance = cell->length + (d % 2 ? 14 : 10);
       int cost, approach = cell->approach;
@@ -436,8 +445,8 @@ static int connect_trace(
         // Limit detours to 50% plus a few steps for escaping the pad.
         int remaining = 10 * MAX(dx, dy) + 4 * MIN(dx, dy);
         if (weight < 80 && distance + remaining > max_length) continue;
-        cost =
-          lane_cost(board, here, here == start ? -1 : cell->direction, d, &approach, cell->run);
+        int prev = here == start ? -1 : cell->direction;
+        cost = lane_cost(board, here, prev, d, &approach, cell->run);
       } else {
         cost = branch_cost(board, here, d, goal, net, clear);
         if (cost < 0) continue;
@@ -574,7 +583,8 @@ static uint8_t* steps(Board* board, int goal, bool reverse) {
   path[n] = 8;
   for (int i = goal, k = 0; k < n; i = board->cells[i].previous, ++k) {
     int d = board->cells[i].direction;
-    path[reverse ? k : n - 1 - k] = reverse ? d ^ 4 : d;
+    int index = reverse ? k : n - 1 - k;
+    path[index] = reverse ? d ^ 4 : d;
   }
   return path;
 }
@@ -638,7 +648,8 @@ static int* trunk_gates(Board* board, CodeRoutes* routes) {
     int steps = floor((reach - margin) / (unit * board->pitch));
     int x = center % board->width + steps * board->dx[d];
     int y = center / board->width + steps * board->dy[d];
-    if (x < 12 || y < 12 || x >= board->width - 12 || y >= board->height - 12) continue;
+    if (x < 12 || x >= board->width - 12) continue;
+    if (y < 12 || y >= board->height - 12) continue;
     int fork = center + steps * board->step[d];
     if (!steps || board->cells[fork].outlet) continue;
     // Keep the fork clear of other reserved arms and leave space to
@@ -649,7 +660,8 @@ static int* trunk_gates(Board* board, CodeRoutes* routes) {
       int dir = (d + k + 8) % 8;
       int len = ceil(arm / ((dir % 2 ? M_SQRT2 : 1) * board->pitch));
       int col = x + len * board->dx[dir], row = y + len * board->dy[dir];
-      if (col < 2 || row < 2 || col >= board->width - 2 || row >= board->height - 2) continue;
+      if (col < 2 || col >= board->width - 2) continue;
+      if (row < 2 || row >= board->height - 2) continue;
       int step = board->step[dir];
       for (int j = 1; j <= len; ++j) {
         Cell* cell = board->cells + fork + j * step;
@@ -833,10 +845,8 @@ static unsigned order_run(Track* tracks, unsigned used, CodePoint* points, Lane*
     bool connected = !end;
     for (unsigned j = 0; !connected && j < n; ++j) connected = straight(group + j);
     if (!connected) break;
-    if (n > widest) {
-      widest = n;
-      peak = group;
-    }
+    if (n > widest) peak = group;
+    if (n > widest) widest = n;
     for (unsigned j = 0; j < n; ++j) group[j].point->lanes = n;
     end += n;
   }
@@ -897,7 +907,8 @@ static void lane_costs(Lane* lane, CodePoint* p, const double* turns, int i, int
     double pos = sign * peer->point->offset;
     int rank = pos + center - (pos > p->offset);
     for (int step = -1; step <= 1; step += 2) {
-      if ((step < 0 && !i) || (step > 0 && i == last)) continue;
+      if (step < 0 && !i) continue;
+      if (step > 0 && i == last) continue;
       bool after = step * lane->sign > 0;
       if (!(after ? peer->after : peer->before)) continue;
       double delta = turns[i + (step > 0)] - lane->sign * lane_turn(peer, 0, after);
@@ -942,10 +953,9 @@ static void lane_costs(Lane* lane, CodePoint* p, const double* turns, int i, int
       if (joined[j] && k >= joined[j]) cost += SWAP;
     }
     for (int j = 0; j < count; ++j) {
-      if (cost + penalty[j] < current[j]) {
-        current[j] = cost + penalty[j];
-        lane->previous[j] = k;
-      }
+      int candidate = cost + penalty[j];
+      if (candidate < current[j]) lane->previous[j] = k;
+      if (candidate < current[j]) current[j] = candidate;
       cost += change[j];
       if (joined[j]) cost += k >= joined[j] ? -SWAP : SWAP;
     }
@@ -1262,7 +1272,8 @@ static Vertex fixed(double x, double y) {
 }
 
 static Vertex middle(Vertex a, Vertex b) {
-  return (Vertex){floor((a.x + b.x) * 128) / 256, floor((a.y + b.y) * 128) / 256};
+  double x = floor((a.x + b.x) * 128), y = floor((a.y + b.y) * 128);
+  return (Vertex){x / 256, y / 256};
 }
 
 static void flatten(Array* path, Vertex a, Vertex b, Vertex c, Vertex d) {
@@ -1386,7 +1397,8 @@ static void check_clearance(Board* board, CodeRoutes* routes, Ramp* ramps, int o
         if (cell < 0 || cell >= board->width * board->height) continue;
         // Check the finished lane after shifts and corner trimming.
         int pad = board->cells[cell].pad - 1;
-        if (pad >= 0 && pad != trace->from && pad != trace->to && !trace->blocked) {
+        bool obstacle = pad >= 0 && pad != trace->from && pad != trace->to;
+        if (obstacle && !trace->blocked) {
           double u = routes->pads[pad].x - x, v = routes->pads[pad].y - y;
           double t = CLAMP((u * dx + v * dy) / (length * length), 0., 1.);
           double room = routes->radii[pad] - 3 * CODE_LANE_PITCH;
@@ -1496,20 +1508,20 @@ static void crossing(Array* list, Road a, Road b) {
   Passage *p = a.paths, *q = b.paths;
   bool straight = p->b != PAD_ARM && p->b - p->a == 4;
   bool wider = a.count > b.count || (a.count == b.count && straight);
-  Crossing full = {.lower = wider ? b : a, .upper = wider ? a : b};
+  Crossing full = {0};
+  full.lower = wider ? b : a;
+  full.upper = wider ? a : b;
+  if (q->a == PAD_ARM && p->b == PAD_ARM) {
+    Crossing edge = {.lower = a, .upper = b, .weight = a.count * b.count};
+    edge.priority = edge.weight + b.count;
+    return append(list, edge);
+  }
   if (p->b == PAD_ARM || q->b == PAD_ARM) {
-    if (q->a == PAD_ARM && p->b == PAD_ARM) {
-      Crossing edge = {.lower = a, .upper = b, .weight = a.count * b.count};
-      edge.priority = edge.weight + b.count;
-      append(list, edge);
-      return;
-    }
     // At a pad, adjacent approaches can touch as they fan into the node.
     // Keep each approach together unless another crossing takes precedence.
     if (p->b != q->b || a.count + b.count <= 2) return;
     if (q->a - p->a != 1 && q->a - p->a != 7) return;
-    append(list, full);
-    return;
+    return append(list, full);
   }
   int arm = shared_arm(p, q);
   if (arm < 0 && p->b >= q->b) return;
@@ -1521,7 +1533,9 @@ static void crossing(Array* list, Road a, Road b) {
     // the order to them after the required crossings are settled.
     if (a.count + b.count < full.lower.count + full.upper.count) append(list, full);
   }
-  Crossing c = {.lower = wider ? b : a, .upper = wider ? a : b, .weight = weight};
+  Crossing c = {.weight = weight};
+  c.lower = wider ? b : a;
+  c.upper = wider ? a : b;
   // Give wide roads earlier choice between junctions. Within one
   // junction, settle the largest actual overlap first.
   c.priority = weight + full.upper.count;
@@ -1583,7 +1597,8 @@ static bool neighbors(Road a, Road b, Road other, Road across) {
 }
 
 static bool follows(Crossing* a, Road lower, Road upper) {
-  return neighbors(a->lower, a->upper, lower, upper) || neighbors(a->upper, a->lower, upper, lower);
+  if (neighbors(a->lower, a->upper, lower, upper)) return true;
+  return neighbors(a->upper, a->lower, upper, lower);
 }
 
 static bool order_site(Deck** queue, Crossing* site, unsigned n, int* visit) {
@@ -1719,17 +1734,16 @@ static void bridge_shadows(Board* board, Array* list, Array* shadows) {
     Crossing c = at_index(list, Crossing, i);
     Passage *a = c.upper.paths, *b = c.lower.paths;
     int cell = a->cell;
-    if (!c.weight || last == cell || a->b == PAD_ARM || b->b == PAD_ARM) continue;
+    if (!c.weight || last == cell) continue;
+    if (a->b == PAD_ARM || b->b == PAD_ARM) continue;
     if (shared_arm(a, b) >= 0) continue;
     unsigned height = UINT_MAX, below = 0;
     for (unsigned j = 0; j < c.upper.count; ++j) height = MIN(height, *a[j].deck->height);
     for (unsigned j = 0; j < c.lower.count; ++j) below = MAX(below, *b[j].deck->height);
     if (height <= below) continue;
     CodePoint p = point(board, cell < 0 ? -cell - 1 : cell);
-    if (cell < 0) {
-      p.x += .5 * board->pitch;
-      p.y += .5 * board->pitch;
-    }
+    if (cell < 0) p.x += .5 * board->pitch;
+    if (cell < 0) p.y += .5 * board->pitch;
     double u = (a->a + a->b - 4) * M_PI / 8;
     double v = (b->a + b->b - 4) * M_PI / 8;
     double x = .5 * (a->x + a[c.upper.count - 1].x);
@@ -1766,7 +1780,9 @@ static void assign_bridges(Board* board, CodeRoutes* routes) {
       if (j) {
         int a = arm(board->width, at, prev);
         float x = -p[j - 1].offset, y = p[j].offset;
-        Passage path = {at, MIN(a, b), MAX(a, b), a < b ? x : y, a < b ? y : x, deck};
+        Passage path = {.cell = at, .a = MIN(a, b), .b = MAX(a, b), .deck = deck};
+        path.x = a < b ? x : y;
+        path.y = a < b ? y : x;
         append(paths, path);
         if (abs(a - b) == 4) *deck->height = MAX(*deck->height, 2u);
       } else {
@@ -1842,10 +1858,8 @@ static void split_runs(Board* board, CodeRoutes* routes) {
       }
     }
     trace->count = routes->points->len - trace->start;
-    if (trace->count < 2) {
-      trace->count = 0;
-      continue;
-    }
+    if (trace->count < 2) trace->count = 0;
+    if (!trace->count) continue;
     CodePoint* run = &at_index(routes->points, CodePoint, trace->start);
     if (routes->pads[trace->to].trunk) run[0].trunk = true;
     if (routes->pads[trace->from].trunk) run[trace->count - 2].trunk = true;
@@ -2020,7 +2034,7 @@ void code_nodes_route(CodeRoutes* routes, bool dragging) {
       begin = i + 1;
     }
   }
-  if (i < routes->links) { bundle(&board, routes, i, gates, dragging); }
+  if (i < routes->links) bundle(&board, routes, i, gates, dragging);
   assign_tracks(&board, routes);
   for (int j = 0; j < routes->links; ++j) {
     CodeTrace* trace = routes->traces + j;

@@ -31,7 +31,8 @@ void array_push(Array* array, const void* item) {
     array->data = realloc(array->data, array->capacity * array->size);
     if (!array->data) __builtin_trap();
   }
-  memcpy(( char* )array->data + array->size * array->len++, item, array->size);
+  size_t offset = array->size * array->len++;
+  memcpy(( char* )array->data + offset, item, array->size);
 }
 
 void array_free(Array* array) {
@@ -67,7 +68,8 @@ void stable_sort(void* data, size_t count, size_t size, Compare compare) {
       size_t mid = MIN(start + step, count), end = MIN(start + 2 * step, count);
       size_t i = start, j = mid;
       for (size_t k = start; k < end; ++k) {
-        bool left = j == end || (i < mid && compare(src + i * size, src + j * size) <= 0);
+        bool left = j == end;
+        if (!left && i < mid) left = compare(src + i * size, src + j * size) <= 0;
         size_t index = left ? i++ : j++;
         memcpy(dst + k * size, src + index * size, size);
       }
