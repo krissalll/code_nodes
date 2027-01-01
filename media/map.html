@@ -1,17 +1,29 @@
 <header>
-  <button id="back" class="icon" title="Back (Alt+Left)" aria-label="Back" disabled>&#xea9b;</button>
-  <button id="next" class="icon" title="Forward (Alt+Right)" aria-label="Forward" disabled>&#xea9c;</button>
-  <strong id="title">Code Nodes</strong><span id="lines"></span>
-  <button id="all">All files</button>
-  <button id="reset" title="Restore automatic positions and fit the whole project">Reset layout</button>
-  <button id="open" class="icon" title="Open file (Enter)" aria-label="Open file" disabled>&#xeb14;</button>
-  <button id="leave" class="icon" title="Return to editor (Esc)" aria-label="Return to editor">&#xea76;</button>
+  <nav aria-label="Map navigation">
+    <button id="back" class="icon" title="Back (Alt+Left)" aria-label="Back" disabled>&#xea9b;</button>
+    <button id="next" class="icon" title="Forward (Alt+Right)" aria-label="Forward" disabled>&#xea9c;</button>
+    <button id="locate" class="icon" title="Locate active file" aria-label="Locate active file">&#xebf8;</button>
+    <button id="refresh" class="icon" title="Refresh Code Nodes" aria-label="Refresh Code Nodes">&#xeb37;</button>
+    <strong id="title"></strong>
+  </nav>
+  <div class="find">
+    <span class="icon" aria-hidden="true">&#xea6d;</span>
+    <input id="query" type="search" role="combobox" aria-controls="results" aria-expanded="false"
+      aria-autocomplete="list" aria-label="Find a file" placeholder="Find a file" autocomplete="off" spellcheck="false">
+    <div id="results" role="listbox" aria-label="Matching files" hidden></div>
+  </div>
+  <div class="actions">
+    <button id="all">All files</button>
+    <button id="reset" title="Restore automatic positions and fit the whole project">Reset layout</button>
+    <button id="open" class="icon" title="Open file (Enter)" aria-label="Open file" disabled>&#xeb14;</button>
+    <button id="leave" class="icon" title="Return to editor (Esc)" aria-label="Return to editor">&#xea76;</button>
+  </div>
 </header>
 <main>
   <canvas id="overview" aria-hidden="true" hidden></canvas>
   <canvas id="detail" aria-hidden="true" hidden></canvas>
-  <canvas tabindex="0" aria-label="File dependency map. Use the sidebar to select a file and Enter to open it."></canvas>
-  <button id="git" class="icon" aria-label="Git changes" title="Show Git changes" aria-pressed="false">&#xea68;</button>
+  <canvas tabindex="0" aria-label="File dependency map. Press Control or Command F to find a file, then Enter to select it."></canvas>
+  <button id="git" aria-label="Git changes" title="Show Git changes" aria-pressed="false">main</button>
   <div id="empty" role="status"><div class="icon">&#xebb5;</div><div id="message">Indexing source files…</div></div>
 </main>
 <footer>

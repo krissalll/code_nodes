@@ -72,7 +72,7 @@ void stable_sort(void* data, size_t count, size_t size, Compare compare);
 /// Invert a crossing footprint for the canvas transform.
 /// Reject singular matrices.
 bool invert(Matrix* m);
-/// Seed MT19937 with the same project size used in Chalk.
+/// Seed MT19937 with the project size.
 /// Each layout pass owns its own random sequence.
 void seed_random(Random* rng, uint32_t seed);
 /// Return an unbiased index below the requested bound.

@@ -11,7 +11,7 @@ const { window, workspace, commands, Uri } = vscode;
 // Status values from the built-in Git extension, indexed by its Status enum.
 const gitStatus = ['M', 'A', 'D', 'R', 'A', 'M', 'D', 'U', 'I', 'A', 'R', 'M'];
 const watched =
-  '**/{*.c,*.h,*.cc,*.cpp,*.hpp,*.cxx,*.hh,*.hxx,*.cu,*.cuh,*.py,compile_commands.json,pyproject.toml,.gitignore}';
+  /\.(?:c|h|cc|cpp|hpp|cxx|hh|hxx|cu|cuh|py)$|(?:^|\/)(?:compile_commands\.json|pyproject\.toml|\.gitignore)$/;
 const excluded =
   /(^|\/)(\.git|\.hg|\.svn|\.venv|venv|__pycache__|node_modules|\.cache|external|third_party|build|dist)\//;
 
@@ -36,25 +36,26 @@ async function scan(folder, signal) {
   throw new Error('Install Python 3.11 or newer on the workspace host, then refresh Code Nodes.');
 }
 
-function html(webview, kind) {
+function html(webview) {
   const media = Uri.file(path.join(__dirname, 'media'));
   webview.options = { enableScripts: true, localResourceRoots: [media] };
   const nonce = randomBytes(18).toString('base64');
   const url = file => webview.asWebviewUri(Uri.joinPath(media, file));
-  const scripts = kind === 'map' ? ['common', 'drawing', 'map'] : ['common', 'sidebar'];
-  const worker = kind === 'map' ? `worker-src blob:; connect-src ${webview.cspSource};` : '';
-  const body = fs.readFileSync(path.join(__dirname, 'media', kind + '.html'), 'utf8');
+  const scripts = ['common', 'drawing', 'search', 'map'];
+  const body = fs.readFileSync(path.join(__dirname, 'media', 'map.html'), 'utf8');
   return `<!doctype html><html><head><meta charset="utf-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; ${worker}">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; worker-src blob:; connect-src ${webview.cspSource};">
     <link rel="stylesheet" href="${url('style.css')}">
-    </head><body class="${kind}">${body}
+    </head><body class="map">${body}
     ${scripts.map(name => `<script nonce="${nonce}" src="${url(name + '.js')}"></script>`).join('')}
     </body></html>`;
 }
 
 function activate(context) {
   const keep = (...disposables) => context.subscriptions.push(...disposables);
-  let panel, side, folder, watcher, git, repo, gitListener, lastEditor;
+  let panel, folder, watcher, git, repo, gitListener, lastEditor;
+  let ready = false,
+    centerPending = false;
   let timer,
     scanJob,
     worker,
@@ -68,7 +69,6 @@ function activate(context) {
     job = 0;
   let history = [null],
     cursor = 0,
-    query = '',
     changes = {},
     gitMode = false;
 
@@ -78,43 +78,41 @@ function activate(context) {
   track(window.activeTextEditor);
   keep(window.onDidChangeActiveTextEditor(track));
 
-  function send(view, type, content = {}) {
-    if (view) view.webview.postMessage({ type, ...content });
+  function send(type, content = {}) {
+    if (ready) panel.webview.postMessage({ type, ...content });
   }
 
-  // The graph and its selection/colors must reach the webview in the same frame.
-  function state(view, type = 'state', graph) {
-    if (!view) return;
+  // Include selection, mode and colors with the graph so the first frame is complete.
+  function update(type = 'state', extra = {}) {
+    if (!ready) return;
     const name = history[cursor];
-    const focus = name == null ? -1 : (model?.byPath.get(name) ?? -1);
+    let focus = name == null ? -1 : (model?.byPath.get(name) ?? -1);
+    if (!gitMode && model?.rows[focus]?.[5]) {
+      history[cursor] = null;
+      focus = -1;
+    }
     const message =
       status || model?.warning || (scene?.incomplete ? 'Some connections have no clear route.' : '');
-    send(view, type, {
-      ...graph,
+    send(type, {
+      ...extra,
       focus,
-      query,
       gitMode,
       changes,
       message,
+      center: centerPending && focus >= 0,
       back: cursor > 0,
       next: cursor + 1 < history.length
     });
+    centerPending = false;
   }
 
-  function update() {
-    state(side);
-    state(panel);
-  }
-
-  function load(view, reuse = false) {
-    if (!view) return;
-    if (!model) return state(view);
-    state(view, reuse ? 'metadata' : 'graph', {
+  function load(reuse = false) {
+    if (!model) return update();
+    update(reuse ? 'metadata' : 'graph', {
       revision,
-      title: folder.name,
       rows: model.rows,
       order: model.order,
-      scene: !reuse && view === panel ? scene : undefined
+      scene: reuse ? undefined : scene
     });
   }
 
@@ -128,7 +126,7 @@ function activate(context) {
         const code = gitStatus[change.status] || '!';
         if (code !== 'I' && (!next[id] || code !== 'M')) next[id] = code;
       }
-      if (reconcile && model.rows.some((row, i) => row[5] && changes[i] === 'D' && next[i] !== 'D'))
+      if (reconcile && model.rows.some((row, i) => (next[i] === 'D') !== !!row[5] && changes[i] !== next[i]))
         schedule();
     }
     if (JSON.stringify(changes) === JSON.stringify(next)) return;
@@ -170,14 +168,11 @@ function activate(context) {
 
   function schedule() {
     dirty = true;
-    if (timer || scanJob) return;
-    timer = setTimeout(
-      () => {
-        timer = undefined;
-        if (panel?.visible || side?.visible) refresh();
-      },
-      panel?.visible ? 35 : 450
-    );
+    if (timer || scanJob || !panel?.visible) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (panel?.visible) refresh();
+    }, 35);
   }
 
   function setFolder(next) {
@@ -186,22 +181,32 @@ function activate(context) {
     watcher?.dispose();
     folder = next;
     model = scene = original = locatePath = undefined;
-    query = '';
+    gitMode = centerPending = false;
     history = [null];
     cursor = 0;
     dirty = true;
-    send(panel, 'clear');
-    send(side, 'clear');
+    send('clear');
     bindGit();
     if (!folder) return;
-    watcher = workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, watched));
-    const change = uri => {
-      if (excluded.test(relative(uri))) return;
-      schedule();
-    };
-    watcher.onDidChange(change);
-    watcher.onDidCreate(change);
-    watcher.onDidDelete(change);
+    // A folder moved into the workspace can produce just one event for
+    // the directory, with no notifications for its existing children.
+    watcher = workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*'));
+    watcher.onDidChange(uri => {
+      const file = relative(uri);
+      if (watched.test(file) && !excluded.test(file)) schedule();
+    });
+    watcher.onDidCreate(async uri => {
+      const file = relative(uri);
+      if (dirty || excluded.test(file + '/')) return;
+      if (watched.test(file)) return schedule();
+      const info = await fs.promises.lstat(uri.fsPath).catch(() => undefined);
+      if (folder === next && info?.isDirectory()) schedule();
+    });
+    watcher.onDidDelete(uri => {
+      const file = relative(uri);
+      if (dirty || excluded.test(file + '/')) return;
+      if (watched.test(file) || model?.rows.some(([name]) => name.startsWith(file + '/'))) schedule();
+    });
   }
 
   function chooseFolder() {
@@ -213,15 +218,14 @@ function activate(context) {
     return false;
   }
 
-  function select(id) {
+  function select(id, center = false) {
     const name = model?.rows[id]?.[0] ?? null;
     if (name !== history[cursor]) {
       history.splice(++cursor);
       history.push(name);
     }
-    query = '';
-    reveal();
-    update();
+    centerPending = center;
+    update('state', { clearSearch: true });
   }
 
   function locate() {
@@ -232,7 +236,7 @@ function activate(context) {
       return;
     }
     const id = model.byPath.get(name);
-    if (id != null) return select(id);
+    if (id != null && (!model.rows[id][5] || gitMode)) return select(id, true);
     window.showInformationMessage('The active file is outside this map.');
   }
 
@@ -245,15 +249,21 @@ function activate(context) {
     if (result) original = scene = result;
     revision++;
     status = '';
-    if (locatePath != null && byPath.has(locatePath)) {
-      history.splice(++cursor);
-      history.push(locatePath);
-      query = '';
+    if (locatePath != null) {
+      const id = byPath.get(locatePath);
+      if (id == null || (rows[id][5] && !gitMode))
+        window.showInformationMessage('The active file is outside this map.');
+      else {
+        if (history[cursor] !== locatePath) {
+          history.splice(++cursor);
+          history.push(locatePath);
+        }
+        centerPending = true;
+      }
     }
     locatePath = undefined;
     syncGit();
-    load(side, !result);
-    load(panel, !result);
+    load(!result);
     if (dirty) schedule();
   }
 
@@ -267,7 +277,7 @@ function activate(context) {
         accept(rows, warning, data.order, data.scene);
       } else if (data.version === job) {
         scene = { ...data.scene, folders: original.folders };
-        send(panel, 'routes', { scene });
+        send('routes', { scene });
         update();
       }
     });
@@ -309,11 +319,10 @@ function activate(context) {
     }
   }
 
-  async function openFile(id, link) {
+  async function openFile(id) {
     const row = model?.rows[id];
     if (!row) return;
-    const site = row[3].find(edge => edge[0] === link);
-    const line = Math.max(0, (site?.[1] || row[2]) - 1);
+    const line = Math.max(0, row[2] - 1);
     const uri = Uri.joinPath(folder.uri, row[0]);
     if (relative(uri) !== row[0]) return;
     if (row[5] || changes[id] === 'D') {
@@ -326,32 +335,33 @@ function activate(context) {
     }
   }
 
-  function receive(view, message) {
+  function leave() {
+    if (lastEditor) return window.showTextDocument(lastEditor).then(undefined, () => panel?.dispose());
+    panel?.dispose();
+  }
+
+  function receive(message) {
     const { type, id, revision: seen } = message;
-    if (type === 'ready') return load(view);
-    if (type === 'leave') {
-      if (lastEditor) return window.showTextDocument(lastEditor).then(undefined, () => panel?.dispose());
-      return panel?.dispose();
+    if (type === 'ready') {
+      ready = true;
+      return load();
+    }
+    if (type === 'leave') return leave();
+    if (type === 'locate') return locate();
+    if (type === 'refresh') {
+      dirty = true;
+      return refresh();
     }
     if (!model || seen !== revision) return;
     switch (type) {
       case 'select':
-        return select(id);
+        return select(id, message.center);
       case 'open':
-        return openFile(id, message.link).catch(error => window.showErrorMessage(error.message));
-      case 'search':
-        side?.show(true);
-        send(side, 'search');
-        break;
-      case 'query':
-        // The sidebar already has the text. Echoing it can overwrite a later keystroke.
-        query = message.value;
-        return state(panel);
+        return openFile(id).catch(error => window.showErrorMessage(error.message));
       case 'navigate': {
         const target = cursor + message.step;
         if (target < 0 || target >= history.length) return;
         cursor = target;
-        query = '';
         break;
       }
       case 'git':
@@ -361,10 +371,10 @@ function activate(context) {
         if (scanJob?.rows) return;
         job++;
         scene = original;
-        send(panel, 'routes', { scene, fit: true });
+        send('routes', { scene, fit: true });
         return select(-1);
       case 'move': {
-        if (!worker || scanJob?.rows || !scene.pads[id]) return send(panel, 'routes', { scene });
+        if (!worker || scanJob?.rows || !scene.pads[id]) return send('routes', { scene });
         const { x, y } = message;
         if (![x, y].every(n => Number.isFinite(n) && Math.abs(n) < 1e8)) return;
         const positions = scene.pads.slice();
@@ -376,14 +386,7 @@ function activate(context) {
       default:
         return;
     }
-    if (!gitMode && model.rows[model.byPath.get(history[cursor])]?.[5]) history[cursor] = null;
-    update();
-  }
-
-  function attach(view, kind) {
-    const channel = view.webview.onDidReceiveMessage(message => receive(view, message));
-    view.onDidDispose(() => channel.dispose());
-    view.webview.html = html(view.webview, kind);
+    update('state', { clearSearch: type === 'navigate' });
   }
 
   function reveal() {
@@ -396,45 +399,40 @@ function activate(context) {
     });
     panel.iconPath = Uri.file(path.join(__dirname, 'media', 'nodes.svg'));
     panel.onDidDispose(() => {
+      ready = false;
       panel = undefined;
     });
     panel.onDidChangeViewState(() => {
       if (panel?.visible && dirty) refresh();
     });
-    attach(panel, 'map');
+    const channel = panel.webview.onDidReceiveMessage(receive);
+    panel.onDidDispose(() => channel.dispose());
+    panel.webview.html = html(panel.webview);
   }
 
   async function open() {
     if (!chooseFolder()) return window.showInformationMessage(status);
-    if (!side?.visible) await commands.executeCommand('codeNodes.files.focus');
     reveal();
     refresh();
   }
 
+  // VS Code requires a view for an activity bar icon. Use it as a launcher,
+  // leaving the editor area available for the map and its own search field.
+  const launcher = window.createTreeView('codeNodes.files', {
+    treeDataProvider: { getChildren: () => [], getTreeItem: item => item }
+  });
+  async function launch() {
+    if (!launcher.visible) return;
+    const showing = panel?.active;
+    // Keep reopening the sidebar (Ctrl+B) independent of launching the map.
+    await commands.executeCommand('workbench.view.explorer');
+    await commands.executeCommand('workbench.action.closeSidebar');
+    if (showing) return leave();
+    return open();
+  }
   keep(
-    window.registerWebviewViewProvider(
-      'codeNodes.files',
-      {
-        resolveWebviewView(view) {
-          side = view;
-          attach(view, 'sidebar');
-          view.onDidDispose(() => {
-            side = undefined;
-          });
-          view.onDidChangeVisibility(() => {
-            if (view.visible && chooseFolder()) {
-              reveal();
-              refresh();
-            }
-          });
-          if (chooseFolder()) {
-            reveal();
-            refresh();
-          }
-        }
-      },
-      { webviewOptions: { retainContextWhenHidden: true } }
-    ),
+    launcher,
+    launcher.onDidChangeVisibility(launch),
     workspace.registerTextDocumentContentProvider('code-nodes-empty', {
       provideTextDocumentContent: () => ''
     }),
@@ -453,7 +451,7 @@ function activate(context) {
     workspace.onDidChangeWorkspaceFolders(() => {
       if (workspace.workspaceFolders?.includes(folder)) return;
       setFolder(undefined);
-      if (side?.visible || panel?.visible) open();
+      if (panel?.visible) open();
     }),
     {
       dispose() {
@@ -464,6 +462,7 @@ function activate(context) {
       }
     }
   );
+  if (launcher.visible) launch();
   connectGit().catch(error => console.warn('Code Nodes Git integration', error));
 }
 

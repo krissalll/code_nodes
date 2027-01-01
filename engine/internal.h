@@ -84,7 +84,7 @@ typedef struct {
   CodeFile** order;
 } CodeGraph;
 
-/// Place related files together using Chalk’s placement rules.
+/// Place related files together by directory and dependency.
 /// Leave routing to the caller so dragging can skip placement.
 void code_nodes_layout(CodeGraph* graph);
 /// Return the bubble radius in map units before zoom and selection.

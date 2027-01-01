@@ -248,6 +248,8 @@ function inspect(f, lanes) {
   if (f)
     hint.textContent = `${f.path}   ·   ${f.lines} lines   ·   ${count(f.imports)} in   ·   ${count(f.users)} out`;
   else if (lanes > 1) hint.textContent = lanes + ' connections share this route';
+  else if (selected && !filtering)
+    hint.textContent = 'Brighter files are closer to the selection　　 ·　　 Gray files are unrelated';
   else if (message) hint.textContent = message;
   else if (gitMode)
     hint.innerHTML =
@@ -337,6 +339,8 @@ canvas.onlostpointercapture =
       invalidate();
     };
 
+el('locate').onclick = () => send('locate');
+el('refresh').onclick = () => send('refresh');
 el('back').onclick = () => send('navigate', { step: -1 });
 el('next').onclick = () => send('navigate', { step: 1 });
 el('open').onclick = () => {
@@ -351,11 +355,19 @@ el('reset').onclick = () => send('reset');
 el('git').onclick = () => send('git');
 el('percent').onclick = el('fit').onclick = fitMap;
 document.addEventListener('keydown', e => {
+  if (e.isComposing) return;
   const key = e.key;
   if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(key)) {
     send('navigate', { step: key === 'ArrowLeft' ? -1 : 1 });
-  } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'f') send('search');
-  else if (e.ctrlKey || e.metaKey || e.altKey) return;
+  } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'f') {
+    query.focus();
+    query.select();
+  } else if (e.target === query || e.ctrlKey || e.metaKey || e.altKey) return;
+  else if (key === 'Escape' && query.value) {
+    clearSearch();
+    updateFilter();
+    canvas.focus();
+  } else if (key === 'Enter' && e.target.tagName === 'BUTTON') return;
   else if (key === 'Escape') send('leave');
   else if (key === 'Enter' || key === 'F12') el('open').click();
   else if (!camera) return;
@@ -374,13 +386,24 @@ document.addEventListener('keydown', e => {
   e.stopPropagation();
 });
 
+let currentState;
+
+function updateFilter() {
+  if (!currentState) return;
+  const state = { ...currentState, query: query.value };
+  painter.postMessage(state);
+  display(state);
+}
+
 function display(state) {
-  const previous = selected;
+  const previous = selected,
+    searching = filtering;
   applyState(state);
+  if (previous !== selected || searching !== filtering) stopZoom();
   message = state.message;
-  el('title').textContent = selected?.path || title || 'Code Nodes';
-  el('title').title = el('title').textContent;
-  el('lines').textContent = selected ? selected.lines + ' lines' : '';
+  el('title').textContent = selected?.name || '';
+  el('title').title = selected?.path || '';
+  el('git').textContent = gitMode ? 'git' : 'main';
   el('back').disabled = !state.back;
   el('next').disabled = !state.next;
   el('open').disabled = !selected;
@@ -389,7 +412,14 @@ function display(state) {
   el('empty').hidden = !!files.length;
   el('message').textContent = message || 'No C or Python files found in this folder.';
   inspect();
-  if (previous !== selected && selected && !filtering && !fit && camera) {
+  if (state.center && selected && camera) {
+    stopZoom();
+    fit = false;
+    camera.scale = max(camera.scale, min(3, 40 / selected.r));
+    camera.x = w / 2 - selected.x * camera.scale;
+    camera.y = h / 2 - selected.y * camera.scale;
+    request();
+  } else if (previous !== selected && selected && !filtering && !fit && camera) {
     const x = selected.x * camera.scale + camera.x,
       y = selected.y * camera.scale + camera.y;
     if (x <= 0 || y <= 0 || x >= w || y >= h) {
@@ -427,6 +457,8 @@ function receive(data) {
   if (data.type === 'clear') {
     files = [];
     order = [];
+    currentState = selected = null;
+    clearSearch();
     layout++;
     moved.clear();
     stopZoom();
@@ -437,6 +469,16 @@ function receive(data) {
   if (data.type === 'routes' && press?.moving && press.file && !data.fit) {
     press.pending = data;
     return;
+  }
+  const hasState = ['graph', 'metadata', 'state'].includes(data.type);
+  if (hasState) {
+    if (data.clearSearch || data.center) {
+      clearSearch();
+      canvas.focus();
+    }
+    const { focus, gitMode, changes, message, back, next } = data;
+    currentState = { type: 'state', focus, gitMode, changes, message, back, next };
+    data.query = query.value;
   }
   if (data.scene) layout++;
   painter.postMessage({ ...data, layout });
@@ -458,7 +500,10 @@ function receive(data) {
     if ((data.type === 'graph' && fit) || data.fit) fitMap();
     invalidate();
   }
-  if (['graph', 'metadata', 'state'].includes(data.type)) display(data);
+  if (hasState) {
+    display(data);
+    if (query.value) findFiles();
+  }
 }
 
 new ResizeObserver(resize).observe(canvas, { box: 'device-pixel-content-box' });

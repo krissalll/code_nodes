@@ -4,7 +4,7 @@ const path = require('node:path');
 
 const engine = new WebAssembly.Module(fs.readFileSync(path.join(__dirname, 'nodes.wasm')));
 
-// Chalk ranks entry points before libraries, then by dependents and nonblank lines.
+// Rank entry points before libraries, then by dependents and nonblank lines.
 // Rows are already sorted by the UTF-8 path, the final tie breaker.
 function index(rows) {
   const count = new Uint32Array(rows.length);

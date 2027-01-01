@@ -1,6 +1,6 @@
 # Code Nodes
 
-Trace local includes and imports across C, C++, CUDA and Python projects. Select a file to see what it depends on, which files use it and where each connection appears in the source.
+Explore C, C++, CUDA and Python dependencies in VS Code. Select a file to see what it uses and which files depend on it, all the way through the project.
 
 <img src="media/screenshots/loop.png" width="42%" alt="Connections around loop.c and loop.h"> <img src="media/screenshots/common-math.png" width="55%" alt="The join between common_math.h and common_math.c">
 
@@ -8,11 +8,17 @@ Open **Code Nodes** in the activity bar or run **Code Nodes: Open Map** from the
 
 Each circle represents a saved source file. Bigger circles indicate more code or more connections. Rings mark entry points, and a wide join pairs a header with its implementation. Arrows run from a dependency to its users. If `main.c` includes `config.h`, the arrow points from `config.h` to `main.c`.
 
+## Follow a dependency
+
+Click a file. The selected file is brightest, and each step along the dependency chain gets darker. When several paths reach a file, the shortest path sets its brightness. Unrelated files fade to gray. Two source files that share a header stay separate unless one depends on the other.
+
+Use **Find a file** above the map to search by name or path. Pick a result with **↑** or **↓** and press **Enter**, or click it. The map centers the file and zooms in if needed. Press **Enter** again to open the source. The crosshair locates the active editor file.
+
 ## See Git changes in context
 
-Click the branch button to highlight changes across the project. In this map of Chalk, `port.h` is new, `git.c` has changed and `graph.c` was deleted.
+The round button shows the current mode. Click **main** to see Git changes. Green marks additions and untracked files, gold marks modifications and red marks deletions. Open a deleted file to compare it with its last committed version. Click **git** to return to project colors.
 
-<img src="media/screenshots/git-map.png" alt="Git changes across Chalk's source files">
+<img src="media/screenshots/git-map.png" alt="Git changes across the project with added, modified and deleted files highlighted">
 
 ## Install locally
 
@@ -22,22 +28,21 @@ Use desktop VS Code 1.90 or later on Windows, macOS or Linux. Open a trusted fol
 - **Universal Ctags** provides header and implementation matching. Check that `ctags --version` reports Universal Ctags. If it is unavailable, Code Nodes still shows includes and imports and displays a warning.
 - **Git** supplies tracked files, ignore rules and deleted sources. Enable VS Code's built-in Git extension for change colors and deletion comparisons.
 
-If you cloned the repository, [build the VSIX](#develop-and-package) first. In Extensions, open the **…** menu, select **Install from VSIX…** and choose `code-nodes-0.1.2.vsix`. You can also run this command in the directory containing the package.
+If you cloned the repository, [build the VSIX](#develop-and-package) first. In Extensions, open the **…** menu, select **Install from VSIX…** and choose `code-nodes-0.1.3.vsix`. You can also run this command in the directory containing the package.
 
 ```sh
-code --install-extension code-nodes-0.1.2.vsix
+code --install-extension code-nodes-0.1.3.vsix
 ```
 
-The VSIX includes the compiled layout engine. It needs no separate Chalk installation, compiler or Node.js runtime. Browser-only VS Code and virtual folders are unsupported.
+The VSIX includes the compiled layout engine. Only developers building from source need a compiler and Node.js. Browser-only VS Code and virtual folders are unsupported.
 
-## Try it on Chalk
+## Try it locally
 
-1. Open Chalk's root folder. Open `src/main.c`, then run **Code Nodes: Open Map**. Look for `main.c` under **Entry points**.
-2. Select `main.c`. **Depends on** should include `ssh.h` and `chalk.h`. Click the arrow beside `chalk.h` to jump to the include in `main.c`. Use **Code Nodes: Locate Active File** to return to the map.
-3. Search for `code_nodes/route.c` and press **Enter**. Select `internal.h` and inspect **Used by**. Hover over a bundle to see how many connections share the route.
-4. Zoom in with the wheel, pan the background, and drag a bubble into clear space. Release it and watch the traces reroute. **All files** fits the current positions. **Reset layout** restores automatic placement.
-5. Toggle the branch button to see Git changes. A deleted file appears only in Git mode. Opening it compares the HEAD version with the deletion.
-6. In a disposable project, save a small change that moves an include down a line. Its jump target should update without moving the graph. Add a new include and save to see the new connection. Use **Code Nodes: Refresh** to rescan manually.
+1. Open a trusted project with local includes or Python imports. Open a source file and press **Ctrl+Shift+T** or **Cmd+Shift+T**.
+2. Use the crosshair to center that file. Hover over a circle to see its path, line count and direct connections. Hover over a bundle to see how many connections share the route.
+3. Search for a dependency and choose it. Follow the highlighted paths, then use **Alt+Left** to return to the previous selection.
+4. Drag a circle into clear space and release it to reroute the traces. **All files** fits the current positions. **Reset layout** restores the original arrangement.
+5. Save a small edit in a disposable project. The line count should update without moving the map. Add an include or import and check the new connection. Use the refresh button to rescan manually.
 
 ## Controls
 
@@ -47,6 +52,8 @@ Run **Code Nodes: Open Guide** from the Command Palette to read this guide and v
 | --- | --- |
 | Open map from a supported source editor | Ctrl+Shift+T, or Cmd+Shift+T on macOS |
 | Find a file | Ctrl+F or Cmd+F |
+| Choose a search result | ↑ or ↓, then Enter |
+| Clear search and focus the map | Esc |
 | Follow selection history | Alt+Left or Alt+Right |
 | Open a file | Double-click, middle-click, Enter or F12 |
 | Clear the selection | Click the background |
@@ -72,15 +79,15 @@ code --extensionDevelopmentPath="${PWD}" /path/to/project
 
 In PowerShell, use `code --extensionDevelopmentPath="$PWD" C:\path\to\project`. Run `npm run package` to rebuild and create a local VSIX using the pinned VS Code packaging tool. No publishing account is needed for local installation.
 
-### Updating the Chalk port
+### How the map works
 
-- `scan.py` corresponds to Chalk's `assets/code_nodes.py`. Paths on the wire use forward slashes. The worker and both views use the same path-sorted rows and link indices.
+- `scan.py` indexes files and resolves local includes and imports. It sends paths with forward slashes and sorts rows by path.
 - `engine/layout.c` and `engine/route.c` contain the placement and routing passes. `engine/base.c` supplies deterministic sorting, random draws and storage. `engine/worker.c` emits the canvas geometry. The engine is built locally from this repository.
 - `worker.js` ranks and sizes files, reuses geometry after small edits and runs the WebAssembly engine off the extension host thread. `extension.js` owns workspace events, Git, selection history and source navigation.
-- `media/drawing.js` draws the lanes, pads and labels. `media/raster.js` paints the overview and detail images in a web worker. `media/map.js` handles gestures and moves these images with the camera. `media/sidebar.js` lists files and jumps to link sites.
+- `media/drawing.js` draws the lanes, pads and labels. `media/raster.js` paints the overview and detail images in a web worker. `media/map.js` handles gestures and moves these images with the camera. `media/search.js` ranks search results, and `media/common.js` follows dependencies and users separately.
 
-When updating placement or routing, compare both versions on the same saved project snapshot. Check coordinates, radii, trace endpoints, lane counts, bridge heights and contacts before comparing screenshots. Canvas and GTK use different font rasterizers.
+When updating placement or routing, compare the old and new builds on the same saved project snapshot. Check coordinates, radii, trace endpoints, lane counts, bridge heights and contacts before comparing screenshots.
 
-## Credits
+## Third-party licenses
 
-The Code Nodes algorithms and interface come from Chalk. [Goeist Mono Bold](https://github.com/shadcn-labs/goeist-font) by Aniket Pawar is distributed under the SIL Open Font License 1.1 (`media/goeist-mono-LICENSE`). [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, including the circle-large glyph converted to SVG and PNG, are distributed under CC BY 4.0 (`media/codicon-LICENSE`).
+[Goeist Mono Bold](https://github.com/shadcn-labs/goeist-font) by Aniket Pawar is distributed under the SIL Open Font License 1.1 (`media/goeist-mono-LICENSE`). [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, including the circle-large glyph converted to SVG and PNG, are distributed under CC BY 4.0 (`media/codicon-LICENSE`).

@@ -53,16 +53,12 @@ let files = [],
   selected,
   filtering,
   gitMode,
-  title;
+  deepest = 0;
 function index(graph) {
-  ({ revision, order, title } = graph);
-  const names = new Set(),
-    duplicate = new Set();
+  ({ revision, order } = graph);
   const old = files;
   files = graph.rows.map(([path, lines, entry, imports, project, deleted], id) => {
     const name = nameOf(path);
-    if (names.has(name)) duplicate.add(name);
-    names.add(name);
     const header = /\.(h|hh|hpp|hxx|cuh)$/.test(name);
     const file = graph.type === 'metadata' ? old[id] : {};
     return Object.assign(file, {
@@ -80,7 +76,6 @@ function index(graph) {
     });
   });
   for (const file of files) {
-    file.duplicate = duplicate.has(file.name);
     for (const [provider, line, pair] of file.imports) files[provider].users.push([file.id, line, pair]);
   }
 }
@@ -96,16 +91,39 @@ function applyState(state) {
     f.change = f.deleted ? 'D' : state.changes[f.id] || '';
     f.ink = gitMode ? gitColors[f.change] : projectColor(f.project);
     f.color = f.header && !gitMode ? shade(f.ink, 0.66) : f.ink;
-    f.neighbor = f === selected;
+    f.depth = Infinity;
   }
   if (selected?.hidden) selected = undefined;
-  if (selected) {
-    for (const [id] of selected.imports) files[id].neighbor = true;
-    for (const [id] of selected.users) files[id].neighbor = true;
+  if (selected && !filtering) highlight();
+}
+
+// Traverse each direction separately. A shared import must not light up
+// other consumers unless the selection also reaches them directly.
+function highlight() {
+  const queue = new Uint32Array(files.length);
+  const distance = new Int32Array(files.length);
+  queue[0] = selected.id;
+  for (const direction of ['imports', 'users']) {
+    distance.fill(-1);
+    distance[selected.id] = 0;
+    let end = 1;
+    for (let i = 0; i < end; i++) {
+      const file = files[queue[i]];
+      file.depth = Math.min(file.depth, distance[file.id]);
+      for (const [id] of file[direction]) {
+        if (files[id].hidden || distance[id] !== -1) continue;
+        distance[id] = distance[file.id] + 1;
+        queue[end++] = id;
+      }
+    }
+  }
+  deepest = 0;
+  for (const file of files) {
+    if (file.depth !== Infinity) deepest = Math.max(deepest, file.depth);
   }
 }
 
 const visible = ([id]) => !files[id].hidden;
 const count = links => links.reduce((n, link) => n + Number(visible(link)), 0);
-const selectFile = id => send('select', { id });
-const openFile = (id, link) => send('open', { id, link });
+const selectFile = (id, center = false) => send('select', { id, center });
+const openFile = id => send('open', { id });

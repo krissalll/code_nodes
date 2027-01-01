@@ -8,10 +8,25 @@ const clearance = 0.99 * pitch - half;
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const { PI, sin, cos, hypot, atan2, abs, min, max, sqrt } = Math;
 const wrap = a => a - 2 * PI * Math.round(a / (2 * PI));
-const muted = f => (filtering ? !f.match : !!selected && !f.neighbor);
-const bubble = f => (muted(f) ? fade(f.color, 0.2) : f.color);
+const gray = gitColors[''];
+const muted = f => (filtering ? !f.match : !!selected && f.depth === Infinity);
+
+// Keep every project hue and Git color at the same brightness for a given hop count.
+function depthInk(ink, depth) {
+  const target = 0.93 - (0.42 * depth) / max(3, deepest);
+  const light = 0.2126 * ink[0] + 0.7152 * ink[1] + 0.0722 * ink[2];
+  const base = light < target ? 1 : 0;
+  return ink.map(c => base + ((target - base) / (light - base)) * (c - base));
+}
+
+function bubble(f) {
+  if (selected && !filtering) return f.depth === Infinity ? fade(gray, 0.2) : depthInk(f.ink, f.depth);
+  return muted(f) ? fade(f.color, 0.2) : f.color;
+}
+
 const wire = (ink, height) => shade(ink, 0.66 + (0.5 * height) / (height + 1.6));
-const active = t => (filtering ? t.a.match || t.b.match : t.a === selected || t.b === selected);
+const active = t =>
+  filtering ? t.a.match || t.b.match : !!selected && t.a.depth !== Infinity && t.b.depth !== Infinity;
 const hidden = t => t.a.hidden || t.b.hidden;
 const circle = (ctx, f, r) => {
   ctx.beginPath();
@@ -380,12 +395,14 @@ function previewLine(ctx, { a, b, ink }) {
 
 function traceInk(t) {
   let ink = gitMode && (!t.a.change || t.b.deleted) ? t.b.ink : t.a.ink;
+  if (selected && !filtering) return active(t) ? depthInk(ink, max(t.a.depth, t.b.depth)) : fade(gray, 0.1);
   if (gitMode && !t.a.change && !t.b.change) ink = fade(ink, 0.45);
   return (selected || filtering) && !active(t) ? fade(ink, 0.1) : ink;
 }
 
 function paintWires(ctx, drawing, moved, held) {
   const heads = [],
+    directHeads = [],
     focus = !!selected && !filtering,
     highlight = focus || filtering;
   const preview = [];
@@ -396,7 +413,10 @@ function paintWires(ctx, drawing, moved, held) {
     if (hidden(t)) continue;
     if (held && (t.a === held || t.b === held)) continue;
     if (t.skip) preview.push(t);
-    else if (!highlight || t.front) arrowHead(t, focus, heads);
+    else if (!highlight || t.front) {
+      const direct = focus && (t.a === selected || t.b === selected);
+      arrowHead(t, direct, direct ? directHeads : heads);
+    }
   }
   ctx.lineJoin = 'round';
   let i = 0;
@@ -413,11 +433,14 @@ function paintWires(ctx, drawing, moved, held) {
     if (hidden(t)) continue;
     if (held && (t.a === held || t.b === held)) continue;
     const gap = hypot(t.a.x - t.b.x, t.a.y - t.b.y) - t.a.r - t.b.r;
-    if (gap > (t.pair ? 37.5 : 9)) preview.push(t);
-    else contact(ctx, t);
+    if (gap > (t.pair ? 37.5 : 9)) {
+      t.ink = traceInk(t);
+      preview.push(t);
+    } else contact(ctx, t);
   }
   for (const t of preview) previewLine(ctx, t);
-  for (const h of heads) arrow(ctx, h, focus);
+  for (const h of heads) arrow(ctx, h, false);
+  for (const h of directHeads) arrow(ctx, h, true);
 }
 
 function bounds() {
@@ -626,7 +649,9 @@ function captions(ctx, drawing, focus, held, dragging) {
     }
     let color = f.ink;
     if (folder && gitMode) color = gitColors[''];
-    if (!folder && !gitMode && f.header) color = shade(color, 0.88);
+    if (!folder && focus) color = bubble(f);
+    else if (!folder && !gitMode && f.header) color = shade(color, 0.88);
+    if (focus && dim) color = gray;
     ctx.fillStyle = rgb(dim ? fade(color, 0.24) : color);
     ctx.font = 'bold ' + font + 'px Goeist, monospace';
     ctx.fillText(label.text, x + w / 2, y + h / 2, w);
@@ -640,7 +665,7 @@ function paintDrag(ctx, drawing, held) {
   for (const group of [drawing.traces, drawing.contacts]) {
     for (const t of group) {
       if ((t.a !== held && t.b !== held) || hidden(t)) continue;
-      if (t.lanes) t.ink = traceInk(t);
+      t.ink = traceInk(t);
       previewLine(ctx, t);
     }
   }

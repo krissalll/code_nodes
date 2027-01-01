@@ -9,7 +9,7 @@
 /// Allocate one graph and a contiguous UTF-8 path buffer.
 /// The worker copies the zero-terminated paths into the returned address.
 EXPORT("begin") char* begin_graph(int count, unsigned bytes);
-/// Register one file and its rank in the sidebar.
+/// Register one file and its rank in the search order.
 /// For a drag, restore its existing footprint instead of computing a layout.
 EXPORT("file")
 void add_file(int id, int rank, int entry, double x, double y, double radius, bool busy);
