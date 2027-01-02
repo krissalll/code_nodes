@@ -1,10 +1,10 @@
 {
-  "name": "code-nodes",
-  "displayName": "Code Nodes",
+  "name": "code-nodes-by-ks",
+  "displayName": "Code Nodes (by KS)",
   "icon": "media/icon.png",
   "description": "Explore C, C++, CUDA and Python dependencies and Git changes on an interactive file map.",
   "version": "0.1.5",
-  "publisher": "local",
+  "publisher": "KrisjanisSalenieks",
   "repository": {
     "type": "git",
     "url": "https://github.com/krissalll/code_nodes.git"
